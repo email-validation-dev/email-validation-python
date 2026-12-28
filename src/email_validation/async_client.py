@@ -27,7 +27,7 @@ from ._transport import (
 from .client import DEFAULT_CHUNK_SIZE
 from .constants import TERMINAL_BULK_JOB_STATUSES
 from .errors import APIConnectionError, EmailValidationError
-from .types import BulkJob, Credits, ServiceStatus, UsageResponse, ValidationResult
+from .types import BatchItem, BulkJob, BulkJobPage, Credits, ServiceStatus, UsageResponse, ValidationResult
 
 
 class AsyncEmailValidation:
@@ -98,6 +98,37 @@ class AsyncEmailValidation:
             ValidationResult,
             await self._json("POST", "/v1/validate", json_body=body, request_timeout=request_timeout),
         )
+
+    async def validate_batch(
+        self,
+        emails: Sequence[str],
+        *,
+        timeout: int | None = None,
+        fresh: bool | None = None,
+        request_timeout: float | None = None,
+    ) -> list[BatchItem]:
+        body = _core.batch_body(emails, timeout, fresh)
+        request = self._request(
+            "POST",
+            "/v1/validate/batch",
+            json_body=body,
+            accept="application/x-ndjson",
+            transfer=True,
+            request_timeout=request_timeout,
+        )
+        key = self._config.api_key
+        reader = _core.BatchReader(len(body["emails"]), key)
+        stream = AsyncResultsStream(lambda: self._open_stream(request, DEFAULT_CHUNK_SIZE, None), request.timeout, key)
+        async with stream as chunks:
+            status, request_id = chunks.status, chunks.headers.get("x-request-id")
+            try:
+                async for chunk in chunks:
+                    if reader.done:
+                        break
+                    reader.feed(chunk)
+            except APIConnectionError as exc:
+                reader.failure = exc
+        return reader.items(status, request_id)
 
     async def credits(self, *, request_timeout: float | None = None) -> Credits:
         return cast(Credits, await self._json("GET", "/v1/credits", request_timeout=request_timeout))
@@ -189,7 +220,8 @@ class AsyncEmailValidation:
                 stream = await self._stream_attempt(request, chunk_size)
                 if 200 <= stream.status < 300:
                     try:
-                        _core.check_csv_response(stream, self._config.api_key)
+                        if request.headers.get("accept") == "text/csv":  # a batch answers with JSON lines
+                            _core.check_csv_response(stream, self._config.api_key)
                         _core.check_range_response(stream, range_header, self._config.api_key)
                     except EmailValidationError:
                         await _release(stream)  # unread: a refused range can be the whole file
@@ -256,6 +288,20 @@ class AsyncBulkJobs:
             emails, file, content_type, column, has_header, start, webhook_endpoint_id, idempotency_key
         )
         return cast(BulkJob, await self._client._json("POST", "/v1/bulk", request_timeout=request_timeout, **args))
+
+    async def list(
+        self,
+        *,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        request_timeout: float | None = None,
+    ) -> BulkJobPage:
+        query = {"from": from_date, "to": to_date, "limit": limit, "cursor": cursor}
+        return cast(
+            BulkJobPage, await self._client._json("GET", "/v1/bulk", query=query, request_timeout=request_timeout)
+        )
 
     async def get(self, job_id: str, *, request_timeout: float | None = None) -> BulkJob:
         return cast(

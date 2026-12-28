@@ -100,6 +100,31 @@ class BulkJob(TypedDict):
     expires_at: str
 
 
+class BulkJobPage(TypedDict):
+    """One page of ``bulk.list``: newest first; ``next_cursor`` is ``None`` on the last page."""
+
+    items: list[BulkJob]
+    next_cursor: str | None
+
+
+class BatchError(TypedDict):
+    """Why one address of ``validate_batch`` has no result: the API's code, or ``connection_error`` / ``timeout`` when
+    the answer ended before this address's line."""
+
+    code: str
+    message: str
+    request_id: str | None
+    retry_after_s: int | None
+
+
+class BatchItem(TypedDict):
+    """One address of ``validate_batch``: ``index`` is its place in the list; exactly one of the other two is set."""
+
+    index: int
+    result: ValidationResult | None
+    error: BatchError | None
+
+
 class ServiceStatus(TypedDict):
     status: Literal["operational", "degraded", "outage"]
     components: dict[str, str]

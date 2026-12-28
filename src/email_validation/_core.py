@@ -14,7 +14,7 @@ import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Protocol, TypeVar, Union
+from typing import Any, Protocol, TypeVar, Union, cast
 from urllib.parse import quote, urlencode
 
 from ._transport import ApiKey, HttpRequest, HttpResponse, KeyedRequest, TransportError, bare
@@ -26,6 +26,7 @@ from .errors import (
     InvalidRequestError,
     error_for_status,
 )
+from .types import BatchError, BatchItem, ValidationResult
 
 RETRY_STATUSES = frozenset({429, 503})
 IDEMPOTENCY_KEY = "idempotency-key"
@@ -737,6 +738,89 @@ def validate_body(email: str, ip_address: str | None, timeout: int | None, fresh
     if fresh is not None:
         body["fresh"] = fresh
     return body
+
+
+def batch_body(emails: Sequence[str], timeout: int | None, fresh: bool | None) -> dict[str, Any]:
+    if isinstance(emails, str):
+        raise TypeError("emails must be a list of strings, not a string")
+    body: dict[str, Any] = {"emails": list(emails)}
+    if timeout is not None:
+        body["timeout"] = timeout
+    if fresh is not None:
+        body["fresh"] = fresh
+    return body
+
+
+class BatchReader:
+    """Reads a ``validate_batch`` answer (one JSON line per address, in any order) into one item per address."""
+
+    def __init__(self, count: int, key: ApiKey | None = None) -> None:
+        self._count = count
+        self._key = key
+        self._rest = b""
+        self._items: dict[int, BatchItem] = {}
+        self.failure: APIConnectionError | None = None
+
+    @property
+    def done(self) -> bool:
+        """Every result is here: what still comes is not ours to wait for."""
+        return 0 < self._count == len(self._items) and all(item["result"] for item in self._items.values())
+
+    def feed(self, chunk: bytes) -> None:
+        *lines, self._rest = (self._rest + chunk).split(b"\n")
+        for line in lines:
+            self._line(line)
+
+    def _line(self, text: bytes) -> None:
+        """Keeps a line's item; ignores what is not one (a line cut short, an index outside the list). An error never
+        takes the place of a result, which was paid for."""
+        try:
+            line = json.loads(text.decode("utf-8"))
+        except (ValueError, RecursionError):  # UnicodeDecodeError included; a line nested deeper than the reader goes
+            return
+        index = line.get("index") if isinstance(line, dict) else None
+        if type(index) is not int or not 0 <= index < self._count:
+            return
+        result, error = line.get("result"), line.get("error")
+        if isinstance(result, dict):
+            self._items[index] = {"index": index, "result": cast(ValidationResult, result), "error": None}
+        elif isinstance(error, dict) and not (index in self._items and self._items[index]["result"]):
+            code = error.get("code")
+            if code not in ERROR_CODES:
+                code = "unexpected_response"
+            message, wait = error.get("message"), line.get("retry_after_s")
+            # the API's own message, unless it quotes the key
+            quotable = isinstance(message, str) and not shares_key(message, self._key)
+            self._items[index] = {
+                "index": index,
+                "result": None,
+                "error": {
+                    "code": code,
+                    "message": message if quotable else code,
+                    "request_id": request_id_of(error.get("request_id"), self._key),
+                    "retry_after_s": wait if type(wait) is int else None,
+                },
+            }
+
+    def items(self, status: int, request_id: str | None) -> list[BatchItem]:
+        """One item per address, in the order sent. No line at all is an error of the call."""
+        self._line(self._rest)  # the last line may lack its line end; one cut short is not JSON and is ignored
+        if self._count and not self._items:
+            raise self.failure or EmailValidationError(
+                "The API answered with something other than batch results.",
+                status=status,
+                code="unexpected_response",
+                request_id=request_id_of(request_id, self._key),
+            )
+        missing: BatchError = {
+            "code": "timeout" if self.failure is not None and self.failure.code == "timeout" else "connection_error",
+            "message": "The answer ended before this address. Its check may have been charged.",
+            "request_id": None,
+            "retry_after_s": None,
+        }
+        return [
+            self._items.get(i) or {"index": i, "result": None, "error": missing.copy()} for i in range(self._count)
+        ]
 
 
 def file_content(file: object) -> bytes:

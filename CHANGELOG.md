@@ -4,6 +4,17 @@ All notable changes to the Python SDK. The format follows [Keep a Changelog](htt
 and the SDK uses [Semantic Versioning](https://semver.org/): a new vocabulary value, option or operation is a minor
 release; a removed or renamed public symbol is a major one. The SDK targets API v1 (`/v1/…`).
 
+## [1.4.0] - 2026-12-28
+
+Two new calls.
+
+### Added
+
+- `validate_batch`: up to 25 addresses in one call (`POST /v1/validate/batch`), one item per address in the order sent. The EU
+  server answers `404` until it has this request.
+- `bulk.list`: the jobs the API key created, newest first, by day and page by page (`GET /v1/bulk`), to find a job whose id
+  was lost.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added

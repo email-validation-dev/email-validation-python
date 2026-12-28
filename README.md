@@ -91,8 +91,8 @@ ev = EmailValidation(
 
 - `timeout` bounds each attempt of a JSON call as a whole (connect, send, the full answer; an answer that has fully
   arrived is never thrown away). For transfers (a file upload, `bulk.results`, `bulk.results_stream`,
-  `bulk.download`) it is an idle timeout: the attempt fails only when no byte was sent or received for that long, so
-  a large but progressing transfer is never cut.
+  `bulk.download`, `validate_batch`) it is an idle timeout: the attempt fails only when no byte was sent or received
+  for that long, so a large but progressing transfer is never cut.
 - Bytes still in the send buffers do not count as progress, so a request body adds its drain time,
   `min(size, 4 MiB) / 128 KiB/s` (at most 32 s): an upload's writes and its wait for the answer may take `timeout`
   plus that, and so may the whole attempt of a JSON call with a large body (`bulk.create(emails=…)`).
@@ -114,6 +114,27 @@ result = ev.validate(
 
 Results are plain dictionaries described by `TypedDict` types. If a newer API sends a reason or provider this
 version does not know, the SDK keeps the raw string. `is_reason()` tells you whether a reason is a known one.
+
+### Up to 25 addresses in one call
+
+```python
+items = ev.validate_batch(["accepted@sandbox.email-validation.org", "no_mailbox@sandbox.email-validation.org"])
+for item in items:
+    if item["result"]:
+        print(item["index"], item["result"]["status"], item["result"]["reason"])
+    else:
+        print(item["index"], "not checked:", item["error"]["code"])
+```
+
+You get one item per address, in the order you sent them. Each address costs what `validate` costs, and one given twice
+is checked and charged twice. For longer lists, create a bulk job. With `EU_BASE_URL` this call answers `404` until the
+EU server has it: use `validate` there.
+
+If the answer breaks off, the results that arrived are kept and the other addresses get a `connection_error` or `timeout`
+item: their check may have been charged, as with `internal_error` and `unexpected_response`. An address with any other
+`error` cost nothing. Send it again yourself, after the longest `retry_after_s` (seconds) in the answer: the SDK does
+not. An error about your key or account, such as `rate_limited`, stops the call, so all the addresses after it can have
+that same error.
 
 ## Async
 
@@ -168,6 +189,16 @@ else:
     # failed, cancelled or expired; or still ready: it could not start, e.g. insufficient_credits (buy credits, then
     # ev.bulk.start(job["id"]))
     raise SystemExit(f"job {job['id']}: {job['status']} ({job['error_code'] or '-'})")
+```
+
+Lost a job's id? `list()` returns the jobs this API key created on this server, newest first:
+
+```python
+page = ev.bulk.list(from_date="2026-12-01", limit=20)
+for job in page["items"]:
+    print(job["id"], job["filename"], job["status"])
+if page["next_cursor"]:
+    page = ev.bulk.list(from_date="2026-12-01", limit=20, cursor=page["next_cursor"])
 ```
 
 From a file instead of a list: a path, a binary stream or a `str`, which is the content, never a path (one create
@@ -380,7 +411,8 @@ tests; an optional `stream(request, chunk_size) -> HttpStream` lets `results_str
 `results(range=...)` read in chunks. With `stream()`, the SDK bounds a stream's wait for the answer and for each read
 itself, whatever the transport does; the async client also bounds every JSON call. Give your transport timeouts: only
 its own timeouts bound a sync transport's `send()` (its JSON calls), and `results_stream` and `download` through a
-transport without `stream()`, which then read the whole body in one `send()` call.
+transport without `stream()`, which then read the whole body in one `send()` call. So does `validate_batch`: without
+`stream()`, an answer that breaks off is lost whole, with the results that had arrived and were charged.
 
 A transport of your own gets the API key in `request.headers["authorization"]` (`Bearer <key>`). `HttpxTransport` and
 `AsyncHttpxTransport` (exactly those classes) get the request without that header: httpx adds it when it sends and takes

@@ -4,6 +4,7 @@ A custom transport (``send`` / ``close``) can replace httpx, e.g. in tests or be
 offer ``stream(request, chunk_size)`` returning an ``HttpStream`` (async: ``AsyncHttpStream``), used by
 ``bulk.results_stream`` and ``bulk.download``; the SDK then bounds the wait for the answer and for each read itself.
 Without it those read the whole body through one ``send`` call, which only the transport's own timeouts bound.
+``validate_batch`` uses it too: without it, an answer that breaks off is lost whole, with the results it had brought.
 
 A custom transport gets the API key in ``request.headers["authorization"]`` (``Bearer <key>``), so its own frames,
 and whatever it hands the request to, hold the key while it sends. ``HttpxTransport`` and ``AsyncHttpxTransport``

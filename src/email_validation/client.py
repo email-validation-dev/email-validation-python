@@ -19,7 +19,7 @@ from ._stream import ResultsStream, Stalled, Worker, buffered, read_all
 from ._transport import HttpRequest, HttpResponse, HttpStream, Transport, TransportError, authorized
 from .constants import TERMINAL_BULK_JOB_STATUSES
 from .errors import APIConnectionError, EmailValidationError
-from .types import BulkJob, Credits, ServiceStatus, UsageResponse, ValidationResult
+from .types import BatchItem, BulkJob, BulkJobPage, Credits, ServiceStatus, UsageResponse, ValidationResult
 
 DEFAULT_CHUNK_SIZE = 65536
 
@@ -30,8 +30,8 @@ class EmailValidation:
     >>> ev = EmailValidation(os.environ["EV_API_KEY"])
     >>> ev.validate("accepted@sandbox.email-validation.org")["status"]
 
-    ``timeout`` (seconds, default 30) bounds each attempt of a JSON call as a whole; for uploads and results
-    downloads it is an idle timeout (no byte sent or received for that long). Every method takes
+    ``timeout`` (seconds, default 30) bounds each attempt of a JSON call as a whole; for uploads, results
+    downloads and ``validate_batch`` it is an idle timeout (no byte sent or received for that long). Every method takes
     ``request_timeout=`` to replace it for that one call. ``sleep`` and ``clock`` are injectable for tests.
     """
 
@@ -107,6 +107,46 @@ class EmailValidation:
             ValidationResult,
             self._json("POST", "/v1/validate", json_body=body, request_timeout=request_timeout),
         )
+
+    def validate_batch(
+        self,
+        emails: Sequence[str],
+        *,
+        timeout: int | None = None,
+        fresh: bool | None = None,
+        request_timeout: float | None = None,
+    ) -> list[BatchItem]:
+        """Checks up to 25 addresses in one call and returns one item per address, in the order you sent them:
+        ``{"index", "result", "error"}``, with ``error`` set when that address could not be checked. Each address costs
+        what ``validate`` costs.
+
+        The answer arrives line by line, so the client's ``timeout`` is the longest wait for the next line. An answer that
+        breaks off keeps the results that arrived; the other addresses get a ``connection_error`` or ``timeout`` item
+        (their check may still have been charged). Nothing is sent again once the answer began. For longer lists use
+        ``bulk.create``.
+        """
+        body = _core.batch_body(emails, timeout, fresh)
+        request = self._request(
+            "POST",
+            "/v1/validate/batch",
+            json_body=body,
+            accept="application/x-ndjson",
+            transfer=True,
+            request_timeout=request_timeout,
+        )
+        key = self._config.api_key
+        reader = _core.BatchReader(len(body["emails"]), key)
+        stream = ResultsStream(lambda: self._open_stream(request, DEFAULT_CHUNK_SIZE, None), request.timeout, key)
+        with stream as chunks:
+            status, request_id = chunks.status, chunks.headers.get("x-request-id")
+            try:
+                for chunk in chunks:
+                    if reader.done:
+                        break
+                    reader.feed(chunk)
+            except APIConnectionError as exc:
+                reader.failure = exc
+        return reader.items(status, request_id)
 
     def credits(self, *, request_timeout: float | None = None) -> Credits:
         """Balance, debt, pending credits and credit lots (soonest-expiring first)."""
@@ -187,7 +227,7 @@ class EmailValidation:
     def _open_stream(
         self, request: HttpRequest, chunk_size: int, range_header: str | None, *, whole: bool = False
     ) -> tuple[HttpStream, Worker | None]:
-        """Sends a streamed GET with the normal retry rules (all before the first chunk reaches the caller).
+        """Sends a streamed request with the normal retry rules (all before the first chunk reaches the caller).
 
         ``whole``: the successful body is read here as well, so a failure while reading it is retried like one
         before the answer (a whole-body GET), and the stream returned holds it in one chunk."""
@@ -201,7 +241,8 @@ class EmailValidation:
                 stream, worker = self._stream_attempt(request, chunk_size)
                 if 200 <= stream.status < 300:
                     try:
-                        _core.check_csv_response(stream, self._config.api_key)
+                        if request.headers.get("accept") == "text/csv":  # a batch answers with JSON lines
+                            _core.check_csv_response(stream, self._config.api_key)
                         _core.check_range_response(stream, range_header, self._config.api_key)
                     except EmailValidationError:
                         _release(stream, worker)  # unread: a refused range can be the whole file
@@ -250,7 +291,7 @@ def _release(stream: HttpStream, worker: Worker | None) -> None:
 
 
 class BulkJobs:
-    """``client.bulk``: create, get, start, cancel, results, results_stream, download, wait."""
+    """``client.bulk``: create, list, get, start, cancel, results, results_stream, download, wait."""
 
     def __init__(self, client: EmailValidation) -> None:
         self._client = client
@@ -281,6 +322,23 @@ class BulkJobs:
             emails, file, content_type, column, has_header, start, webhook_endpoint_id, idempotency_key
         )
         return cast(BulkJob, self._client._json("POST", "/v1/bulk", request_timeout=request_timeout, **args))
+
+    def list(
+        self,
+        *,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        request_timeout: float | None = None,
+    ) -> BulkJobPage:
+        """The jobs this API key created on this server, newest first, one page at a time: finds a job again when its id
+        was lost. Pass ``next_cursor`` as ``cursor`` for the next page. Days are ``YYYY-MM-DD`` (UTC, included). Jobs of
+        other keys and of the dashboard are not listed."""
+        query = {"from": from_date, "to": to_date, "limit": limit, "cursor": cursor}
+        return cast(
+            BulkJobPage, self._client._json("GET", "/v1/bulk", query=query, request_timeout=request_timeout)
+        )
 
     def get(self, job_id: str, *, request_timeout: float | None = None) -> BulkJob:
         return cast(BulkJob, self._client._json("GET", _core.job_path(job_id), request_timeout=request_timeout))
