@@ -1,0 +1,64 @@
+# Publishes this package to PyPI when a version tag is pushed. There is no token anywhere: PyPI trusts this one workflow
+# of this one repository ("Trusted Publisher"), gives it a credential for this run alone, and records on the package's
+# page which repository it came from. Every action is pinned to a commit, every build tool to its hash. The package is
+# built in a job of its own, which can ask for no credential: a build runs the code of its tools.
+name: publish
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # the same, started by hand on a version tag, when a run did not reach PyPI
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: The tag is the package's version
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" pyproject.toml
+      - name: Build
+        run: |
+          python -m pip install --no-deps --only-binary=:all: --require-hashes -r .github/build-requirements.txt
+          python -m hatchling build
+      # the files on PyPI are compared with these
+      - name: The files' hashes
+        run: cd dist && sha256sum -- * | sed 's/^/file sha256 /'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+  pypi:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: dist/
+      # a run after one that stopped between the two files sends the missing one
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true

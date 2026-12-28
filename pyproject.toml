@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name ="email-validation-sdk"
+version = "1.3.0"
+description = "Official Python client for the email-validation.org email validation API."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "email-validation.org", email = "support@email-validation.org" }]
+keywords = ["email", "email validation", "email verification", "api", "sdk"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Typing :: Typed",
+  "Topic :: Communications :: Email",
+]
+dependencies = ["httpx>=0.27,<1"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://email-validation.org/docs/sdks/python/"
+Documentation = "https://email-validation.org/docs/"
+Repository = "https://github.com/email-validation-dev/email-validation-python"
+Changelog = "https://github.com/email-validation-dev/email-validation-python/blob/main/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/email_validation"]
+
+[tool.hatch.build.targets.sdist]
+# An allowlist: only these files go into the public source package (tests are not shipped).
+include = [
+  "src/email_validation",
+  "README.md",
+  "CHANGELOG.md",
+  "LICENSE",
+  "pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
