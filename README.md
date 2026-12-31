@@ -268,6 +268,7 @@ print(job["status"])
   partial file is readable only by its owner (so is a new file at `path`), and a symbolic link or other non-file at its
   name raises `OSError` before any request. If a resume raises `EmailValidationError` (`unexpected_response`), call
   again with `resume=False` to start over.
+  Where the partial file's name would be longer than 255 bytes, a hash stands in place of the result's file name.
   Leftover `*.part` files of other jobs or options beside `path` can be deleted.
 
 ## Handle errors

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import errno
+import hashlib
 import math
+import ntpath
 import os
 import pathlib
 import random
@@ -512,6 +514,34 @@ _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)  # POSIX; Windows has none (the same-
 _O_BINARY = getattr(os, "O_BINARY", 0)  # Windows: no newline translation
 
 
+_WINDOWS = os.name == "nt"
+_MAX_NAME = 255  # the longest file name (bytes on Linux; Windows and macOS count fewer for the same name)
+_MAX_WINDOWS_PATH = 259  # the longest whole path Windows takes without the ``\\\\?\\`` prefix
+
+
+def _size(text: str) -> int:
+    """The UTF-8 length: never less than what any system counts."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
+def _windows_path(path: str) -> str:
+    """``path``, or its ``\\\\?\\`` form when it is longer than Windows takes without that prefix."""
+    full = ntpath.abspath(path)
+    if _size(full) <= _MAX_WINDOWS_PATH or full.startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    return "\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full
+
+
+def _part_path(target: pathlib.Path, suffix: str) -> pathlib.Path:
+    """The part beside ``target``: its name plus ``suffix``. Where that name would be too long, a hash stands for
+    ``target``'s own name; where the whole path would be too long for Windows, it is given in its long form."""
+    name = target.name + suffix
+    if _size(name) > _MAX_NAME:
+        name = hashlib.sha256(target.name.encode("utf-8", "surrogatepass")).hexdigest() + suffix
+    part = target.with_name(name)
+    return pathlib.Path(_windows_path(str(part))) if _WINDOWS else part
+
+
 def _part_stat(part: pathlib.Path) -> os.stat_result | None:
     """The part's own ``lstat`` (a link is never followed), or None when there is none. Anything but a regular file
     there raises ``OSError``: it is never written through or replaced."""
@@ -541,7 +571,8 @@ class PartFile:
     """``bulk.download``'s own partial file: ``<path>.<job_id>.<shape>.part`` beside
     ``path``. The download is written there and moved onto ``path`` only once complete, so the file at ``path`` is never
     read, appended to or returned as this job's result. Only this file is ever resumed: its name binds the job and the
-    shape, so it can only hold a prefix of exactly these bytes.
+    shape, so it can only hold a prefix of exactly these bytes. Where that name would be longer than 255 bytes, the
+    SHA-256 of ``path``'s file name stands in place of the file name.
 
     The shape key is ``<filter>-<columns>-<escaping>``: ``all`` / one status / statuses joined with ``+`` in the order
     given; ``original`` / ``email_only``; ``escaped`` / ``raw``. A shape is resumable when the API serves it in parts:
@@ -584,7 +615,7 @@ class PartFile:
             )
         )
         self.target = destination(path)
-        self.part = self.target.with_name(f"{self.target.name}.{job_id}.{shape}.part")
+        self.part = _part_path(self.target, f".{job_id}.{shape}.part")
         ranged = joined in RANGED_STATUSES and escape_formulas is False
         self.resumable = original and (joined in (None, "all") or ranged)
         found = _part_stat(self.part)  # before any request: a link or other non-file there raises OSError
