@@ -428,9 +428,12 @@ def connection_failure(timeout: bool, exc: BaseException, key: ApiKey | None = N
 
 def decode_json(resp: HttpResponse, key: ApiKey | None = None) -> Any:
     try:
-        return json.loads(resp.content.decode("utf-8"))
+        body = json.loads(resp.content.decode("utf-8"))
     except (ValueError, RecursionError):  # RecursionError: nested deeper than the reader goes
-        pass
+        body = None
+    # every JSON answer of the API is an object: null, a list, a text, a number or true is not a result
+    if isinstance(body, dict):
+        return body
     # raised here, after the except block: the JSON error (its .doc is the whole body) is never the context (detached)
     raise detached(
         EmailValidationError(

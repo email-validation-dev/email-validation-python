@@ -4,6 +4,12 @@ All notable changes to the Python SDK. The format follows [Keep a Changelog](htt
 and the SDK uses [Semantic Versioning](https://semver.org/): a new vocabulary value, option or operation is a minor
 release; a removed or renamed public symbol is a major one. The SDK targets API v1 (`/v1/…`).
 
+## [1.4.2] - 2026-12-31
+
+### Fixed
+
+- An unusual answer in place of a result now ends in the error for unexpected answers.
+
 ## [1.4.1] - 2026-12-31
 
 ### Security
