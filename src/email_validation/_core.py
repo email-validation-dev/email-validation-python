@@ -272,6 +272,12 @@ def shares_key(text: str, key: ApiKey | None, *, lower: bool = False) -> bool:
     return key is not None and key.shares(text, lower=lower)
 
 
+def quotes_request(text: str, key: ApiKey | None, *, lower: bool = False) -> bool:
+    """True when ``text`` holds the key (:func:`shares_key`) or an address (an ``@``, or the ``%40`` a URL has for it):
+    a proxy in front of the API can answer with the request it saw, and an error's text ends in logs."""
+    return "@" in text or "%40" in text or shares_key(text, key, lower=lower)
+
+
 def request_id_of(value: object, key: ApiKey | None = None) -> str | None:
     """A request id of our shape (``req_`` and letters or digits) quoting no run of the key, else None: a broken or
     hostile proxy in front of the API could fill it with the Authorization header."""
@@ -298,8 +304,8 @@ def cause_without_key(exc: BaseException, key: ApiKey | None = None) -> Transpor
     Never ``exc`` itself: a network library's error holds its request (httpx's ``ConnectError.request``, with the
     ``Authorization`` header) and a traceback whose frames hold the request headers as locals, all of which an error
     tracker or a handler walking the chain can read. The stand-in is never raised, so it has no traceback, cause or
-    context. None (no cause) when that description quotes a run of the key: a malformed status line can quote what a
-    broken or hostile proxy sent."""
+    context. None (no cause) when that description quotes a run of the key or an address: a malformed status line can quote
+    what a broken or hostile proxy sent."""
     parts: list[str] = []
     seen: list[BaseException] = []
     current: BaseException | None = exc
@@ -309,7 +315,7 @@ def cause_without_key(exc: BaseException, key: ApiKey | None = None) -> Transpor
         if not parts or parts[-1] != part:  # httpx's error, httpcore's and the OS error often share one message
             parts.append(part)
         current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
-    if shares_key("\n".join(parts), key):
+    if quotes_request("\n".join(parts), key):
         return None
     parts = [p if len(p) <= _CAUSE_PART else p[:_CAUSE_PART] + "..." for p in parts]
     text = parts[0] if len(parts) == 1 else f"{parts[0]} ({'; '.join(parts[1:])})"
@@ -351,16 +357,17 @@ def error_from_response(
     except (ValueError, RecursionError):  # RecursionError: nested deeper than the reader goes
         envelope = None
     err = envelope.get("error") if isinstance(envelope, dict) else None
-    # a header whose value, or whose name (lower case, as transports give names), quotes a run of the key is left out
+    # a header whose value, or whose name (lower case, as transports give names), quotes a run of the key or an
+    # address is left out
     headers = {
         name: value
         for name, value in resp.headers.items()
-        if not shares_key(value, key) and not shares_key(name.lower(), key, lower=True)
+        if not quotes_request(value, key) and not quotes_request(name.lower(), key, lower=True)
     }
     if isinstance(err, dict) and err.get("code") in ERROR_CODES:
-        # the message is kept only when it quotes no run of the key, else the code stands in for it
+        # the message is kept only when it quotes no run of the key and no address, else the code stands in for it
         raw = err.get("message")
-        message = raw if isinstance(raw, str) and not shares_key(raw, key) else err["code"]
+        message = raw if isinstance(raw, str) and not quotes_request(raw, key) else err["code"]
         rid = request_id_of(err.get("request_id"), key) or request_id
         return error_for_status(
             resp.status, message, code=err["code"], request_id=rid, retry_after=retry_after, headers=headers
@@ -789,8 +796,8 @@ class BatchReader:
             if code not in ERROR_CODES:
                 code = "unexpected_response"
             message, wait = error.get("message"), line.get("retry_after_s")
-            # the API's own message, unless it quotes the key
-            quotable = isinstance(message, str) and not shares_key(message, self._key)
+            # the API's own message, unless it quotes the key or an address
+            quotable = isinstance(message, str) and not quotes_request(message, self._key)
             self._items[index] = {
                 "index": index,
                 "result": None,
