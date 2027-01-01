@@ -4,6 +4,21 @@ All notable changes to the Python SDK. The format follows [Keep a Changelog](htt
 and the SDK uses [Semantic Versioning](https://semver.org/): a new vocabulary value, option or operation is a minor
 release; a removed or renamed public symbol is a major one. The SDK targets API v1 (`/v1/…`).
 
+## [1.4.5] - 2027-01-01
+
+### Changed
+
+- A client keeps its connection open for 60 seconds between calls, where it was 5 (on macOS it stays 5). Calls a few
+  seconds apart no longer open a new connection each, so they answer sooner. An `httpx` client you pass in yourself
+  keeps its own settings.
+
+### Fixed
+
+- One `AsyncEmailValidation` can be used in several event loops, for example one `asyncio.run` for each job. A call in
+  a second loop could fail with `RuntimeError: Event loop is closed`, and a check that failed so may have been charged.
+
+Please update to 1.4.5.
+
 ## [1.4.4] - 2027-01-01
 
 ### Fixed

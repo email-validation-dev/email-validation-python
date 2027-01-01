@@ -20,6 +20,7 @@ frame locals.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import itertools
@@ -511,6 +512,19 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
+# How long an unused connection stays open for the next call. httpx's own default, 5 s, made a program that checks an
+# address every few seconds open a new connection for each (two or three round trips more). A minute is our choice: the
+# service keeps one for longer, and httpx sees a connection the service has closed before it uses it. httpx's 5 s where
+# a forked process goes on with its parent's client, so the two share a connection no longer than they did.
+KEEP_ALIVE_S = 60.0 if _NEW_CLIENT_AFTER_FORK else 5.0
+
+
+def _options(httpx: Any) -> dict[str, Any]:
+    """The options of a client of our own (never a caller's): httpx's default pool sizes, kept ``KEEP_ALIVE_S``."""
+    limits = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=KEEP_ALIVE_S)
+    return {"follow_redirects": False, "limits": limits}
+
+
 class HttpxTransport:
     """Synchronous transport on ``httpx.Client``.
 
@@ -525,7 +539,7 @@ class HttpxTransport:
         import httpx
 
         self._httpx = httpx
-        self._http: httpx.Client | None = client or httpx.Client(follow_redirects=False)
+        self._http: httpx.Client | None = client or httpx.Client(**_options(httpx))
         self._owns_client = client is None
         self._idle: deque[Worker] = deque()
         _TRANSPORTS.add(self)
@@ -533,7 +547,7 @@ class HttpxTransport:
     @property
     def _client(self) -> httpx.Client:
         if self._http is None:
-            self._http = self._httpx.Client(follow_redirects=False)
+            self._http = self._httpx.Client(**_options(self._httpx))
         return self._http
 
     def _after_fork(self) -> None:
@@ -656,26 +670,37 @@ class HttpxTransport:
 class AsyncHttpxTransport:
     """Asynchronous transport on ``httpx.AsyncClient``. Redirects are never followed, as with ``HttpxTransport``;
     the client bounds a JSON call's whole attempt with ``timeout``. A large body is sent in 64 KiB slices, so each
-    write has its own timeout and a slow but progressing upload is never cut (with its drain allowance)."""
+    write has its own timeout and a slow but progressing upload is never cut (with its drain allowance).
+
+    Each event loop gets an ``httpx.AsyncClient`` of its own: a connection works only in the loop that opened it, and a
+    check sent on one of a loop that has ended (one ``asyncio.run`` per job) could be charged and its answer lost.
+    """
 
     def __init__(self, client: httpx.AsyncClient | None = None) -> None:
         import httpx
 
         self._httpx = httpx
-        self._http: httpx.AsyncClient | None = client or httpx.AsyncClient(follow_redirects=False)
+        self._http: httpx.AsyncClient | None = client  # the caller's, or our own once closed
         self._owns_client = client is None
+        self._by_loop: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
         _TRANSPORTS.add(self)
 
     @property
     def _client(self) -> httpx.AsyncClient:
-        if self._http is None:
-            self._http = self._httpx.AsyncClient(follow_redirects=False)
-        return self._http
+        if self._http is not None:
+            return self._http
+        loop = asyncio.get_running_loop()
+        http = self._by_loop.get(loop)
+        if http is None:
+            for ended in [known for known in list(self._by_loop) if known.is_closed()]:
+                self._by_loop.pop(ended, None)  # not closed: that needs its loop
+            http = self._by_loop[loop] = self._httpx.AsyncClient(**_options(self._httpx))
+        return http
 
     def _after_fork(self) -> None:
         if self._owns_client and _NEW_CLIENT_AFTER_FORK:
-            self._parents = self._http  # never closed here: the connections are the parent's
-            self._http = None
+            self._parents = self._by_loop  # never closed here: the connections are the parent's
+            self._by_loop = {}
 
     @property
     def keyed_requests(self) -> bool:
@@ -736,4 +761,5 @@ class AsyncHttpxTransport:
 
     async def aclose(self) -> None:
         if self._owns_client:
-            await self._client.aclose()
+            self._http = self._client
+            await self._http.aclose()
