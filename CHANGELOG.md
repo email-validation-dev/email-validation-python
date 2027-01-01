@@ -4,6 +4,15 @@ All notable changes to the Python SDK. The format follows [Keep a Changelog](htt
 and the SDK uses [Semantic Versioning](https://semver.org/): a new vocabulary value, option or operation is a minor
 release; a removed or renamed public symbol is a major one. The SDK targets API v1 (`/v1/…`).
 
+## [1.4.4] - 2027-01-01
+
+### Fixed
+
+- `bulk.download` takes a result path over 259 characters on Windows. In 1.4.3 such a download could still fail at its
+  end, when the finished file was moved to its place.
+
+Please update to 1.4.4.
+
 ## [1.4.3] - 2026-12-31
 
 ### Fixed

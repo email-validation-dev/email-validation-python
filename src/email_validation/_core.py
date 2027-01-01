@@ -495,10 +495,11 @@ _CONTENT_RANGE = re.compile(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)\Z")
 
 def destination(path: str | os.PathLike[str]) -> pathlib.Path:
     """``bulk.download``'s destination: ``path``, or the file a symbolic link there resolves to (every link). A link
-    that does not resolve (dangling, a loop) or a destination that is not a regular file raises ``OSError``."""
-    target = pathlib.Path(path)
+    that does not resolve (dangling, a loop) or a destination that is not a regular file raises ``OSError``. A path
+    too long for Windows is given in its long form, so these checks and the move onto it reach the file."""
+    target = _long_form(pathlib.Path(path))
     if target.is_symlink():
-        target = pathlib.Path(os.path.realpath(target, strict=True))  # OSError when it does not resolve
+        target = _long_form(pathlib.Path(os.path.realpath(target, strict=True)))  # OSError when it does not resolve
     try:
         mode = os.stat(target).st_mode
     except FileNotFoundError:
@@ -532,14 +533,18 @@ def _windows_path(path: str) -> str:
     return "\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full
 
 
+def _long_form(path: pathlib.Path) -> pathlib.Path:
+    """``path`` as the file calls take it: on Windows, in its long form when it is too long."""
+    return pathlib.Path(_windows_path(str(path))) if _WINDOWS else path
+
+
 def _part_path(target: pathlib.Path, suffix: str) -> pathlib.Path:
     """The part beside ``target``: its name plus ``suffix``. Where that name would be too long, a hash stands for
     ``target``'s own name; where the whole path would be too long for Windows, it is given in its long form."""
     name = target.name + suffix
     if _size(name) > _MAX_NAME:
         name = hashlib.sha256(target.name.encode("utf-8", "surrogatepass")).hexdigest() + suffix
-    part = target.with_name(name)
-    return pathlib.Path(_windows_path(str(part))) if _WINDOWS else part
+    return _long_form(target.with_name(name))
 
 
 def _part_stat(part: pathlib.Path) -> os.stat_result | None:
