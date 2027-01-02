@@ -683,6 +683,9 @@ class AsyncHttpxTransport:
         self._http: httpx.AsyncClient | None = client  # the caller's, or our own once closed
         self._owns_client = client is None
         self._by_loop: dict[asyncio.AbstractEventLoop, httpx.AsyncClient] = {}
+        # the first loop's, made here (it opens nothing yet): a proxy or certificate setting httpx refuses shows when
+        # your program makes the client, not in its first check
+        self._first = [] if client is not None else [httpx.AsyncClient(**_options(httpx))]
         _TRANSPORTS.add(self)
 
     @property
@@ -694,7 +697,11 @@ class AsyncHttpxTransport:
         if http is None:
             for ended in [known for known in list(self._by_loop) if known.is_closed()]:
                 self._by_loop.pop(ended, None)  # not closed: that needs its loop
-            http = self._by_loop[loop] = self._httpx.AsyncClient(**_options(self._httpx))
+            try:
+                http = self._first.pop()
+            except IndexError:
+                http = self._httpx.AsyncClient(**_options(self._httpx))
+            self._by_loop[loop] = http
         return http
 
     def _after_fork(self) -> None:

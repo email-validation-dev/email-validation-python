@@ -164,9 +164,12 @@ once, during a request, a retry wait, a `bulk.wait` poll wait or a stream read; 
 ## Credits, usage and status
 
 ```python
+from datetime import UTC, datetime, timedelta
+
 credits = ev.credits()  # {"balance": ..., "debt": ..., "pending": ..., "lots": [...]}
 # days in the last 90 days (UTC); or group_by="key"
-usage = ev.usage(from_date="2026-12-01", to_date="2026-12-20", group_by="day")
+month_ago = (datetime.now(UTC) - timedelta(days=29)).date().isoformat()
+usage = ev.usage(from_date=month_ago, group_by="day")
 status = ev.status()  # {"status": "operational", ...}
 ```
 
@@ -194,11 +197,14 @@ else:
 Lost a job's id? `list()` returns the jobs this API key created on this server, newest first:
 
 ```python
-page = ev.bulk.list(from_date="2026-12-01", limit=20)
+from datetime import UTC, datetime, timedelta
+
+week_ago = (datetime.now(UTC) - timedelta(days=7)).date().isoformat()
+page = ev.bulk.list(from_date=week_ago, limit=20)
 for job in page["items"]:
     print(job["id"], job["filename"], job["status"])
 if page["next_cursor"]:
-    page = ev.bulk.list(from_date="2026-12-01", limit=20, cursor=page["next_cursor"])
+    page = ev.bulk.list(from_date=week_ago, limit=20, cursor=page["next_cursor"])
 ```
 
 From a file instead of a list: a path, a binary stream or a `str`, which is the content, never a path (one create
@@ -264,8 +270,9 @@ print(job["status"])
   path can be reused across jobs, and a second call after success downloads the file again. Shapes the API cannot
   serve in parts (several statuses, `catch_all` or `disposable` alone, `columns="email_only"`, one status with formula
   escaping) always start from byte 0. Run one download per path at a time. A symbolic link at `path` is followed (its target is replaced) and
-  the file keeps its permissions; a directory or other non-file at `path` raises `OSError` before any request. The
-  partial file is readable only by its owner (so is a new file at `path`), and a symbolic link or other non-file at its
+  the file keeps its permissions; a directory or other non-file at `path` raises `OSError` before any request. On
+  macOS and Linux the partial file is readable only by its owner (so is a new file at `path`; on Windows they get the
+  permissions of the folder), and a symbolic link or other non-file at its
   name raises `OSError` before any request. If a resume raises `EmailValidationError` (`unexpected_response`), call
   again with `resume=False` to start over.
   Where the partial file's name would be longer than 255 bytes, a hash stands in place of the result's file name.

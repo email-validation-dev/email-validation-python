@@ -4,6 +4,15 @@ All notable changes to the Python SDK. The format follows [Keep a Changelog](htt
 and the SDK uses [Semantic Versioning](https://semver.org/): a new vocabulary value, option or operation is a minor
 release; a removed or renamed public symbol is a major one. The SDK targets API v1 (`/v1/…`).
 
+## [1.4.6] - 2027-01-02
+
+### Fixed
+
+- `AsyncEmailValidation` raises at once, when you make it, if `httpx` refuses your server's proxy or certificate
+  settings, as `EmailValidation` does and as versions before 1.4.5 did. In 1.4.5 that error came from the first check.
+
+Please update to 1.4.6.
+
 ## [1.4.5] - 2027-01-01
 
 ### Changed
